@@ -2,7 +2,8 @@ import logging
 import time
 from datetime import datetime
 
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import FastAPI
+from starlette.concurrency import run_in_threadpool
 
 # 設定 logger
 logger = logging.getLogger("uvicorn")
@@ -17,21 +18,23 @@ def read_root():
     return {"message": "Hello World"}
 
 
-def write_log(message: str):
-    """一個模擬寫入日誌的慢速函式"""
-    time.sleep(5)  # 模擬 I/O 延遲
-    with open("log.txt", mode="a", encoding="utf-8") as log_file:
-        log_file.write(message)
-        current_time = datetime.now().strftime("%H:%M:%S")
-        logger.info(f"[{current_time}] 任務完成: {message.strip()}")
+def sync_blocking_call(name: str):
+    """一個模擬 CPU 密集或阻塞 I/O 的同步函式"""
+    logger.info(f"開始執行阻塞任務 {name}...")
+    time.sleep(5) # 模擬 blocking
+    result = f"任務 {name} 執行完畢！"
+    logger.info(result)
+    return result
 
-@app.post("/send-notification/{email}")
-def send_notification(email: str, background_tasks: BackgroundTasks):
-    message = f"通知信已發送給 {email}\n"
-    current_time = datetime.now().strftime("%H:%M:%S")
-    logger.info(f"[{current_time}] {message}")
-    # 使用 .add_task() 將函式與其參數加入背景任務佇列
-    background_tasks.add_task(write_log, message)
-    # 這行會立刻回傳，使用者無需等待 5 秒
-    return {"message": "正在背景發送通知，請稍候..."}
+@app.get("/block")
+async def run_blocking_task():
+    logger.info("接收到請求")
+
+    # 直接呼叫 sync_blocking_call("範例任務") 會阻塞整個伺服器！
+    # result = sync_blocking_call("範例任務")
+
+    # 正確的方式是將它交給 thread pool
+    result = await run_in_threadpool(sync_blocking_call, name="範例任務")
+    # 主事件循環在等待的 5 秒內是自由的，可以接收其他請求
+    return {"message": "阻塞任務已在背景執行緒池完成", "result": result}
 
