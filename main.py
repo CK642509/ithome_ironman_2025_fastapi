@@ -34,7 +34,7 @@ async def get_demo():
 
 
 @app.get("/video")
-async def get_video(request: Request):
+def get_video(request: Request):
     range_header = request.headers.get("range")
     if not range_header:
         raise HTTPException(status_code=416, detail="Range header missing")
