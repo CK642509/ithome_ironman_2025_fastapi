@@ -1,6 +1,6 @@
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 app = FastAPI()
@@ -34,24 +34,29 @@ async def get_demo():
 
 
 @app.get("/video")
-async def get_video():
-    def iterfile(file_path: str):
-        with open(file_path, mode="rb") as file_like:
-            while True:
-                chunk = file_like.read(1024 * 1024)  # 1MB chunks
-                if not chunk:
-                    break
-                yield chunk
+async def get_video(request: Request):
+    range_header = request.headers.get("range")
+    if not range_header:
+        raise HTTPException(status_code=416, detail="Range header missing")
     
-    video_path = "assets/record.mp4"
-    
-    # 檢查檔案是否存在
-    if not os.path.exists(video_path):
-        return {"error": "Video file not found"}
-    
-    return StreamingResponse(
-        iterfile(video_path),
-        media_type="video/mp4",
-        headers={"Content-Disposition": "inline; filename=record.mp4"}
-    )
+    VIDEO_PATH = "assets/record.mp4"
+
+    # 解析 Range 標頭 (e.g. bytes=1000-)
+    start, end = range_header.replace("bytes=", "").split("-")
+    start = int(start)
+    file_size = os.path.getsize(VIDEO_PATH)
+    end = int(end) if end else file_size - 1
+    chunk_size = end - start + 1
+
+    def iterfile(start_pos, end_pos):
+        with open(VIDEO_PATH, "rb") as f:
+            f.seek(start_pos)
+            yield f.read(chunk_size)
+
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(chunk_size),
+    }
+    return StreamingResponse(iterfile(start, end), media_type="video/mp4", headers=headers, status_code=206)
 
