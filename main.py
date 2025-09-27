@@ -20,15 +20,18 @@ def read_root():
 
 def sync_blocking_call(name: str):
     """一個模擬 CPU 密集或阻塞 I/O 的同步函式"""
-    logger.info(f"開始執行阻塞任務 {name}...")
+    current_time = datetime.now().strftime("%H:%M:%S")
+    logger.info(f"[{current_time}] 開始執行阻塞任務 {name}...")
     time.sleep(5) # 模擬 blocking
     result = f"任務 {name} 執行完畢！"
-    logger.info(result)
+    current_time = datetime.now().strftime("%H:%M:%S")
+    logger.info(f"[{current_time}] {result}")
     return result
 
 @app.get("/block")
 async def run_blocking_task():
-    logger.info("接收到請求")
+    current_time = datetime.now().strftime("%H:%M:%S")
+    logger.info(f"[{current_time}] 接收到請求")
 
     # 直接呼叫 sync_blocking_call("範例任務") 會阻塞整個伺服器！
     # result = sync_blocking_call("範例任務")
