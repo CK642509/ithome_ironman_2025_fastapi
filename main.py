@@ -20,7 +20,7 @@ def read_root():
 
 # 模擬一個任務狀態的資料庫或快取
 tasks_status = {
-    "task_123": {"status": "processing", "progress": 20}
+    "task_123": {"event": asyncio.Event(), "progress": 20}
 }
 
 @app.get("/task/{task_id}/status")
@@ -31,15 +31,12 @@ async def get_task_status(task_id: str):
     # 實際應用中，這裡會查詢資料庫或 Redis
     current_progress = tasks_status.get(task_id, {}).get("progress", 0)
 
-    # 如果進度還沒到 100，就等待
-    while current_progress < 100:
-        # 讓出執行權，每 0.5 秒檢查一次狀態
-        # 這可以避免 CPU 空轉，並允許伺服器處理其他請求
-        await asyncio.sleep(0.5) 
-        
-        # 重新從某處獲取任務進度
-        # 在這個範例中，我們需要另一個 API 來更新進度
-        current_progress = tasks_status.get(task_id, {}).get("progress", 0)
+    try:
+        # 等待任務完成的事件，設定超時時間為 30 秒
+        await asyncio.wait_for(tasks_status[task_id]["event"].wait(), timeout=30.0)
+    except asyncio.TimeoutError:
+        # 超時後返回當前進度
+        return {"status": "processing", "progress": current_progress}
 
     return {"status": "completed", "progress": 100}
 
@@ -48,5 +45,7 @@ async def get_task_status(task_id: str):
 async def update_task_progress(task_id: str, progress: int):
     if task_id in tasks_status:
         tasks_status[task_id]["progress"] = progress
+        if progress == 100:
+            tasks_status[task_id]["event"].set()
         return {"message": f"Task {task_id} progress updated to {progress}%"}
     return {"message": "Task not found"}
