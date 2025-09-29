@@ -28,13 +28,13 @@ async def get_task_status(task_id: str):
     """
     使用長輪詢來獲取任務狀態
     """
-    # 實際應用中，這裡會查詢資料庫或 Redis
-    current_progress = tasks_status.get(task_id, {}).get("progress", 0)
-
     try:
         # 等待任務完成的事件，設定超時時間為 30 秒
         await asyncio.wait_for(tasks_status[task_id]["event"].wait(), timeout=30.0)
     except asyncio.TimeoutError:
+        # 實際應用中，這裡會查詢資料庫或 Redis
+        current_progress = tasks_status.get(task_id, {}).get("progress", 0)
+
         # 超時後返回當前進度
         return {"status": "processing", "progress": current_progress}
 
