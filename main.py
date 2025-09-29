@@ -1,7 +1,8 @@
 import logging
 from datetime import datetime
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 
 # 設定 logger
@@ -16,14 +17,22 @@ def read_root():
     logger.info(f"[{current_time}] 讀取根目錄")
     return {"message": "Hello World"}
 
+@app.middleware("http")
+async def log_errors_middleware(request: Request, call_next):
+    try:
+        # 嘗試處理請求
+        response = await call_next(request)
+        return response
+    except Exception as e:
+        # 捕捉到任何繼承自 Exception 的錯誤
+        logger.error(f"Unhandled error: {e}")
+        # 你可以在這裡回傳一個通用的錯誤訊息
+        return JSONResponse(
+            status_code=500,
+            content={"message": "Internal Server Error"},
+        )
 
-items_db = {"item1": "Apple", "item2": "Banana"}
-
-
-@app.get("/items/{item_id}")
-async def read_item(item_id: str):
-    if item_id not in items_db:
-        # 當 item_id 不存在時，拋出 HTTPException
-        # FastAPI 會自動將其轉換為標準的 HTTP 錯誤回應
-        raise HTTPException(status_code=404, detail="Item not found")
-    return {"item": items_db[item_id]}
+@app.get("/divide/{a}/{b}")
+async def divide(a: int, b: int):
+    # 這個路由可能會觸發 ZeroDivisionError
+    return {"result": a / b}
