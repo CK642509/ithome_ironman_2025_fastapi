@@ -2,3 +2,5 @@ fastapi[standard]
 pyautogui
 pillow
 google-genai
+celery[redis]
+eventlet
