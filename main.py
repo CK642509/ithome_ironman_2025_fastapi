@@ -1,71 +1,94 @@
 import logging
-import time
+import asyncio
 from datetime import datetime
 
-from fastapi import FastAPI
-import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from fastapi import FastAPI, WebSocket, BackgroundTasks
 
-from contextlib import asynccontextmanager
-from threading import Thread, Event
 
 # 設定 logger
 logger = logging.getLogger("uvicorn")
 
-worker_thread = None
 
-# @asynccontextmanager
-# async def lifespan(app: FastAPI):
-#     global worker_thread
-    
-#     # 啟動背景任務
-#     worker_thread = Thread(target=problematic_worker)
-#     worker_thread.start()
-    
-#     yield
-    
-#     # 關閉時等待執行緒結束
-#     worker_thread.join()  # 危險！會永遠等待下去
-
-# app = FastAPI(lifespan=lifespan)
 app = FastAPI()
+
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: list[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def send_personal_message(self, message: str, websocket: WebSocket):
+        await websocket.send_text(message)
+
+    async def broadcast(self, message: str):
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(message)
+            except Exception:
+                pass
+
+
+manager = ConnectionManager()
+
+
+# 背景任務函數
+async def run_background_task(task_id: str):
+    """執行背景任務：每秒完成 10%，共 10 秒"""
+    for progress in range(10, 110, 10):  # 10, 20, 30, ... 100
+        await asyncio.sleep(1)  # 等待 1 秒
+        
+        # 透過 WebSocket 廣播進度
+        message = f"任務 {task_id} 進度: {progress}%"
+        await manager.broadcast(message)
+        
+        logger.info(message)
+    
+    # 任務完成通知
+    completion_message = f"任務 {task_id} 已完成！"
+    await manager.broadcast(completion_message)
+    logger.info(completion_message)
 
 
 @app.get("/")
 def read_root():
     current_time = datetime.now().strftime("%H:%M:%S")
     logger.info(f"[{current_time}] 讀取根目錄")
-    return {"message": "Hello World"}
+    return {"message": "背景任務 API 服務"}
 
 
-def better_worker(stop_event: Event):
-    """改良的 worker - 可以被停止"""
-    while not stop_event.is_set():  # 檢查停止信號
-        time.sleep(1)
-        logger.info("執行中...")
-    logger.info("Worker 收到停止信號，正在退出...")
+@app.post("/start-task")
+async def start_task(background_tasks: BackgroundTasks):
+    """啟動背景任務並回傳任務 ID"""
+    task_id = "TASK-001"  # 固定任務 ID
+    
+    # 使用 FastAPI BackgroundTasks 啟動背景任務
+    background_tasks.add_task(run_background_task, task_id)
+    
+    current_time = datetime.now().strftime("%H:%M:%S")
+    logger.info(f"[{current_time}] 啟動背景任務: {task_id}")
+    
+    return {"task_id": task_id, "message": "背景任務已啟動"}
 
-@app.post("/start-better-task")
-def start_better_task():
-    """更好的解決方案：可控制的執行緒"""
-    
-    # 為每個任務建立獨立的停止事件
-    task_stop_event = Event()
-    
-    worker_thread = Thread(target=better_worker, args=(task_stop_event,), daemon=True)
-    worker_thread.start()
-    
-    # 等待 3 秒，如果還在執行就發送停止信號
-    worker_thread.join(timeout=3)
-    
-    if worker_thread.is_alive():
-        logger.info("任務執行超時，發送停止信號...")
-        task_stop_event.set()  # 發送停止信號給這個特定的任務
-        worker_thread.join(timeout=1)  # 再等 1 秒讓執行緒優雅退出
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    """WebSocket 端點，用於接收任務進度更新"""
+    await websocket.accept()
+    while True:
+        data = await websocket.receive_text()
+        await websocket.send_text(f"Message text was: {data}")
+    # await manager.connect(websocket)
+    # try:
+    #     await websocket.send_text("WebSocket 連線已建立，等待任務進度更新...")
         
-        if worker_thread.is_alive():
-            logger.warning("執行緒未能在時限內停止，但已設為 daemon 執行緒")
-            return {"message": "任務已發送停止信號，但可能仍在背景執行", "status": "force_stopped"}
-        
-    return {"message": "任務處理完成", "status": "success"}
-
+    #     # 保持連線
+    #     while True:
+    #         await websocket.receive_text()
+    # except Exception:
+    #     manager.disconnect(websocket)
