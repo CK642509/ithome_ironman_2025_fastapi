@@ -1,58 +1,14 @@
 import logging
-import asyncio
 from datetime import datetime
 
-from fastapi import FastAPI, WebSocket, BackgroundTasks
-
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse, HTMLResponse
+import time
 
 # 設定 logger
 logger = logging.getLogger("uvicorn")
 
-
 app = FastAPI()
-
-
-class ConnectionManager:
-    def __init__(self):
-        self.active_connections: list[WebSocket] = []
-
-    async def connect(self, websocket: WebSocket):
-        await websocket.accept()
-        self.active_connections.append(websocket)
-
-    def disconnect(self, websocket: WebSocket):
-        self.active_connections.remove(websocket)
-
-    async def send_personal_message(self, message: str, websocket: WebSocket):
-        await websocket.send_text(message)
-
-    async def broadcast(self, message: str):
-        for connection in self.active_connections:
-            try:
-                await connection.send_text(message)
-            except Exception:
-                pass
-
-
-manager = ConnectionManager()
-
-
-# 背景任務函數
-async def run_background_task(task_id: str):
-    """執行背景任務：每秒完成 10%，共 10 秒"""
-    for progress in range(10, 110, 10):  # 10, 20, 30, ... 100
-        await asyncio.sleep(1)  # 等待 1 秒
-        
-        # 透過 WebSocket 廣播進度
-        message = f"任務 {task_id} 進度: {progress}%"
-        await manager.broadcast(message)
-        
-        logger.info(message)
-    
-    # 任務完成通知
-    completion_message = f"任務 {task_id} 已完成！"
-    await manager.broadcast(completion_message)
-    logger.info(completion_message)
 
 
 @app.get("/")
@@ -61,34 +17,74 @@ def read_root():
     logger.info(f"[{current_time}] 讀取根目錄")
     return {"message": "背景任務 API 服務"}
 
+@app.get("/demo", response_class=HTMLResponse)
+async def get_page():
+    """回傳一個包含 SSE 客戶端的基本 HTML 頁面"""
+    html_content = """
+    <!DOCTYPE html>
+    <html lang="zh-TW">
+    <head>
+        <meta charset="UTF-8">
+        <title>SSE Demo - FastAPI</title>
+        <style>
+            body { font-family: system-ui, sans-serif; padding: 2rem; }
+            button { margin-right: 1rem; }
+            ul { margin-top: 1rem; }
+        </style>
+    </head>
+    <body>
+        <h1>🛰️ Server-Sent Events (SSE) Demo</h1>
+        <button id="connect">連線</button>
+        <button id="disconnect">斷線</button>
+        <ul id="messages"></ul>
 
-@app.post("/start-task")
-async def start_task(background_tasks: BackgroundTasks):
-    """啟動背景任務並回傳任務 ID"""
-    task_id = "TASK-001"  # 固定任務 ID
-    
-    # 使用 FastAPI BackgroundTasks 啟動背景任務
-    background_tasks.add_task(run_background_task, task_id)
-    
-    current_time = datetime.now().strftime("%H:%M:%S")
-    logger.info(f"[{current_time}] 啟動背景任務: {task_id}")
-    
-    return {"task_id": task_id, "message": "背景任務已啟動"}
+        <script>
+            let eventSource = null;
+            const messages = document.getElementById("messages");
+            const connectBtn = document.getElementById("connect");
+            const disconnectBtn = document.getElementById("disconnect");
+
+            connectBtn.addEventListener("click", () => {
+                if (eventSource) return;
+                eventSource = new EventSource("/stream");
+
+                eventSource.onmessage = (event) => {
+                    const li = document.createElement("li");
+                    li.textContent = event.data;
+                    messages.appendChild(li);
+                };
+
+                eventSource.onerror = (event) => {
+                    console.error("SSE 連線錯誤", event);
+                    eventSource.close();
+                    eventSource = null;
+                };
+            });
+
+            disconnectBtn.addEventListener("click", () => {
+                if (eventSource) {
+                    eventSource.close();
+                    eventSource = null;
+                }
+            });
+        </script>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=html_content)
 
 
-@app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    """WebSocket 端點，用於接收任務進度更新"""
-    await websocket.accept()
+def event_stream():
+    """SSE generator，每秒送出一條訊息"""
+    counter = 0
     while True:
-        data = await websocket.receive_text()
-        await websocket.send_text(f"Message text was: {data}")
-    # await manager.connect(websocket)
-    # try:
-    #     await websocket.send_text("WebSocket 連線已建立，等待任務進度更新...")
-        
-    #     # 保持連線
-    #     while True:
-    #         await websocket.receive_text()
-    # except Exception:
-    #     manager.disconnect(websocket)
+        counter += 1
+        # SSE 格式：以 "data:" 開頭，以兩個換行結尾
+        yield f"data: Message {counter} at {time.strftime('%X')}\n\n"
+        time.sleep(1)
+
+
+@app.get("/stream")
+async def stream():
+    """SSE endpoint"""
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
