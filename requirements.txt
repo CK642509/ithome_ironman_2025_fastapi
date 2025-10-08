@@ -4,3 +4,4 @@ pillow
 google-genai
 celery[redis]
 eventlet
+opencv-python

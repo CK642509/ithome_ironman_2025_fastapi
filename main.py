@@ -1,78 +1,87 @@
-import time
-from fastapi import FastAPI, BackgroundTasks
-from fastapi.responses import StreamingResponse, HTMLResponse
+import cv2
+import threading
+from fastapi import FastAPI, HTTPException
 
 app = FastAPI()
 
-# 任務狀態存儲
-task_progress = {"task_001": 0}
-task_completed = {"task_001": False}
+# --- 狀態管理 ---
+# 使用一個字典來存放共享狀態，未來更容易擴充
+recording_status = {
+    "is_recording": False,
+    "thread": None
+}
 
-def background_task(task_id: str):
-    """背景任務：每秒完成10%，共10秒"""
-    for i in range(1, 11):
-        time.sleep(1)
-        task_progress[task_id] = i * 10
-        if i == 10:
-            task_completed[task_id] = True
+# --- 長時間執行的任務 ---
+def record_webcam():
+    """
+    執行 webcam 錄影的函式，這是一個長時間的阻塞任務。
+    """
+    global recording_status
+    
+    # 嘗試打開預設的 webcam
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print("Cannot open camera")
+        # 在實際應用中，應有更完善的錯誤通知機制
+        recording_status["is_recording"] = False
+        return
 
-@app.post("/start-task")
-async def start_task(background_tasks: BackgroundTasks):
-    """啟動背景任務"""
-    task_id = "task_001"
-    task_progress[task_id] = 0
-    task_completed[task_id] = False
-    background_tasks.add_task(background_task, task_id)
-    return {"task_id": task_id, "message": "任務已啟動"}
+    # 取得影像的寬高
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    
+    # 定義影片編碼器與建立 VideoWriter 物件
+    fourcc = cv2.VideoWriter_fourcc(*'mp4v') # 使用 MP4 編碼
+    out = cv2.VideoWriter('output.mp4', fourcc, 20.0, (width, height))
 
-def progress_stream():
-    """SSE 進度推送"""
-    task_id = "task_001"
-    while not task_completed[task_id]:
-        progress = task_progress[task_id]
-        yield f"data: {{\"progress\": {progress}, \"task_id\": \"{task_id}\"}}\n\n"
-        time.sleep(0.5)  # 每0.5秒檢查一次
-    # 最終完成訊息
-    yield f"data: {{\"progress\": 100, \"task_id\": \"{task_id}\", \"completed\": true}}\n\n"
+    print("Recording started...")
+    # 只要 is_recording 為 True，就持續錄影
+    while recording_status["is_recording"]:
+        ret, frame = cap.read()
+        if not ret:
+            print("Can't receive frame (stream end?). Exiting ...")
+            break
+        out.write(frame)
 
-@app.get("/progress")
-async def get_progress():
-    """SSE 進度端點"""
-    return StreamingResponse(progress_stream(), media_type="text/event-stream")
+    # 釋放資源
+    cap.release()
+    out.release()
+    cv2.destroyAllWindows()
+    print("Recording stopped and resources released.")
 
-@app.get("/demo", response_class=HTMLResponse)
-async def demo_page():
-    """演示頁面"""
-    return HTMLResponse("""
-    <!DOCTYPE html>
-    <html>
-    <head><title>背景任務進度</title></head>
-    <body>
-        <h1>背景任務進度演示</h1>
-        <button onclick="startTask()">啟動任務</button>
-        <button onclick="connectSSE()">連接進度</button>
-        <div id="progress">進度: 0%</div>
-        <div id="status"></div>
+
+# --- API Endpoints ---
+@app.get("/")
+async def root():
+    """ 用於測試服務是否仍在回應 """
+    return {"message": "Hello World"}
+
+@app.post("/start")
+async def start_recording():
+    """ 開始錄影 """
+    global recording_status
+    if recording_status["is_recording"]:
+        raise HTTPException(status_code=400, detail="Already recording.")
+
+    recording_status["is_recording"] = True
+    # 建立一個新的執行緒來執行 record_webcam 函式
+    recording_status["thread"] = threading.Thread(target=record_webcam)
+    recording_status["thread"].start()
+    
+    return {"message": "Started recording."}
+
+@app.post("/stop")
+async def stop_recording():
+    """ 停止錄影 """
+    global recording_status
+    if not recording_status["is_recording"]:
+        raise HTTPException(status_code=400, detail="Not currently recording.")
+
+    # 設定旗標為 False，通知執行緒停止
+    recording_status["is_recording"] = False
+    # 等待執行緒完全結束
+    if recording_status["thread"]:
+        recording_status["thread"].join()
+        recording_status["thread"] = None
         
-        <script>
-        async function startTask() {
-            const response = await fetch('/start-task', {method: 'POST'});
-            const data = await response.json();
-            document.getElementById('status').innerText = data.message;
-        }
-        
-        function connectSSE() {
-            const eventSource = new EventSource('/progress');
-            eventSource.onmessage = function(event) {
-                const data = JSON.parse(event.data);
-                document.getElementById('progress').innerText = `進度: ${data.progress}%`;
-                if (data.completed) {
-                    document.getElementById('status').innerText = '任務完成！';
-                    eventSource.close();
-                }
-            };
-        }
-        </script>
-    </body>
-    </html>
-    """)
+    return {"message": "Stopped recording."}
