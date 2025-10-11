@@ -12,6 +12,10 @@ latest_frame = None
 frame_lock = threading.Lock()
 stop_event = threading.Event()
 previous_frame_data = {"last_object_count": 0}
+# FPS 計算變數
+fps_start_time = 0
+fps_frame_count = 0
+fps = 0
 # -----------------
 
 def capture_thread_func():
@@ -54,7 +58,7 @@ app = FastAPI(lifespan=lifespan)
 
 async def generate_ai_stream():
     """影像生成器，負責從共享變數讀取畫面、模擬 AI 處理並串流"""
-    global previous_frame_data
+    global previous_frame_data, fps_start_time, fps_frame_count, fps
     
     while True:
         frame_to_process = None
@@ -66,6 +70,18 @@ async def generate_ai_stream():
             await asyncio.sleep(0.1) # 如果還沒有畫面，稍等一下
             continue
         
+        # FPS 計算
+        if fps_frame_count == 0:
+            fps_start_time = time.time()
+        
+        fps_frame_count += 1
+        # 每 10 幀計算一次 FPS
+        if fps_frame_count >= 10:
+            elapsed_time = time.time() - fps_start_time
+            if elapsed_time > 0:
+                fps = fps_frame_count / elapsed_time
+                fps_frame_count = 0
+        
         # --- 模擬 AI 處理 ---
         current_object_count = previous_frame_data["last_object_count"]
         if int(time.time()) % 2 == 0:
@@ -76,6 +92,9 @@ async def generate_ai_stream():
                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
         cv2.putText(frame_to_process, f"Object Count: {current_object_count}", (10, 70), 
                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+        # 顯示 FPS
+        cv2.putText(frame_to_process, f"FPS: {fps:.2f}", (10, 110), 
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 0, 0), 2)
 
         await asyncio.sleep(processing_time_ms / 1000.0)
 
