@@ -1,122 +1,107 @@
+import cv2
+import time
 import asyncio
-import os
-import json
-import shutil
-import uuid
-from fastapi import FastAPI, UploadFile, File
-from starlette.responses import StreamingResponse
+import threading
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, StreamingResponse
 
-from celery.result import AsyncResult
-from tasks import process_video_task, app as celery_app # 導入 celery app 實例
+# --- 共享資源 ---
+camera = None
+latest_frame = None
+frame_lock = threading.Lock()
+stop_event = threading.Event()
+previous_frame_data = {"last_object_count": 0}
+# -----------------
 
+def capture_thread_func():
+    """在背景執行緒中不斷擷取攝影機畫面的函數"""
+    global latest_frame, camera
+    while not stop_event.is_set():
+        if camera and camera.isOpened():
+            success, frame = camera.read()
+            if success:
+                with frame_lock:
+                    latest_frame = frame.copy()
+        # 稍微等待，避免 CPU 空轉
+        time.sleep(1/60) # 嘗試以 60fps 擷取
 
-tasks = {}
-
-app = FastAPI()
-
-
-TEMP_DIR = "."  # 或其他適合的暫存目錄
-
-@app.post("/upload")
-async def upload_video(file: UploadFile = File(...)):
-    task_id = str(uuid.uuid4())
-    temp_file_path = os.path.join(TEMP_DIR, f"{task_id}_{file.filename}")
-
-    # 以串流方式將檔案寫入本地
-    with open(temp_file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    # 異步發布任務到 Celery，並立即獲得 task_id
-    task = process_video_task.delay(temp_file_path)
-    return {"task_id": task.id}
-
-@app.post("/tasks/{task_id}/cancel")
-async def cancel_task(task_id: str):
-    # 發送撤銷指令，需要指定 Celery app 實例
-    result = AsyncResult(task_id, app=celery_app)
-    result.revoke(terminate=True)
-    return {"message": "已請求取消任務"}
-
-
-async def progress_generator(task_id: str):
-    """
-    一個非同步生成器，用於從 Celery Result Backend 查詢進度並推播。
-    """
-    # 透過 task_id 取得 AsyncResult 物件，app=celery_app 確保使用正確的 backend 配置
-    result = AsyncResult(task_id, app=celery_app)
-
-    while not result.ready():
-        # result.ready() 會在任務完成、失敗或被撤銷時返回 True
-        
-        state = result.state
-        progress = 0
-        
-        # 我們在 Celery Task 中使用 'PROGRESS' 作為自定義的進行中狀態
-        if state == 'PROGRESS':
-            # result.info 是我們在 update_state 中存入的 meta 字典
-            if isinstance(result.info, dict):
-                progress = result.info.get('progress', 0)
-            else:
-                # 任務被 REVOKED 時，result.info 是 TaskRevokedError
-                progress = 0
-        elif state == 'PENDING':
-            # 任務還在佇列中等待被 Worker 領取
-            state = 'PENDING'
-            progress = 0
-        elif state == 'STARTED':
-            # 任務已被 Worker 領取，但還未回報進度
-            state = 'STARTED'
-            progress = 0
-        elif state == 'REVOKED':
-            # 任務已被撤銷
-            state = 'REVOKED'
-            progress = 0
-        
-        # 建立 JSON 格式的回應資料
-        response_data = {
-            "state": state,
-            "progress": progress
-        }
-        # 遵循 SSE 格式: "data: <json_string>\n\n"
-        yield f"data: {json.dumps(response_data)}\n\n"
-        
-        # 每秒查詢一次狀態，避免過於頻繁地請求 Redis
-        await asyncio.sleep(1)
-
-    # 當迴圈結束，代表任務已完成，發送最後一次的最終狀態
-    final_state = {
-        "state": result.state,
-        "progress": 100 if result.successful() else 0,
-    }
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # --- 應用程式啟動 ---
+    global camera
+    print("應用程式啟動，正在開啟攝影機...")
+    camera = cv2.VideoCapture(0)
+    if not camera.isOpened():
+        raise RuntimeError("無法開啟攝影機")
     
-    # 處理不同的最終狀態
-    if result.successful():
-        final_state["result"] = result.get()
-        final_state["progress"] = 100
-    elif result.state == 'REVOKED':
-        final_state["error"] = "任務已被撤銷"
-        final_state["progress"] = 0
-    elif result.failed():
-        # 檢查 result.info 的類型，避免 TaskRevokedError 錯誤
-        if isinstance(result.info, dict):
-            final_state["progress"] = result.info.get('progress', 0)
-            final_state["error"] = str(result.info)
-        else:
-            final_state["error"] = str(result.info) if result.info else "任務執行失敗"
+    # 啟動背景擷取執行緒
+    capture_thread = threading.Thread(target=capture_thread_func)
+    capture_thread.start()
+    print("背景攝影機擷取執行緒已啟動")
     
-    yield f"data: {json.dumps(final_state)}\n\n"
+    yield # 等待應用程式運行
+    
+    # --- 應用程式關閉 ---
+    print("應用程式關閉，正在停止執行緒並釋放攝影機...")
+    stop_event.set()
+    capture_thread.join() # 等待執行緒完全停止
+    if camera:
+        camera.release()
+    print("資源已釋放")
 
-# SSE 端點需要修改為從 Celery Result Backend 查詢狀態
-@app.get("/progress/{task_id}")
-async def get_progress(task_id: str):
+app = FastAPI(lifespan=lifespan)
+
+async def generate_ai_stream():
+    """影像生成器，負責從共享變數讀取畫面、模擬 AI 處理並串流"""
+    global previous_frame_data
+    
+    while True:
+        frame_to_process = None
+        with frame_lock:
+            if latest_frame is not None:
+                frame_to_process = latest_frame.copy()
+
+        if frame_to_process is None:
+            await asyncio.sleep(0.1) # 如果還沒有畫面，稍等一下
+            continue
+        
+        # --- 模擬 AI 處理 ---
+        current_object_count = previous_frame_data["last_object_count"]
+        if int(time.time()) % 2 == 0:
+            current_object_count += 1
+        
+        processing_time_ms = 100
+        cv2.putText(frame_to_process, f"Processing Time: {processing_time_ms}ms", (10, 30), 
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        cv2.putText(frame_to_process, f"Object Count: {current_object_count}", (10, 70), 
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+
+        await asyncio.sleep(processing_time_ms / 1000.0)
+
+        previous_frame_data["last_object_count"] = current_object_count
+        # --- AI 處理結束 ---
+
+        ret, buffer = cv2.imencode('.jpg', frame_to_process)
+        if not ret:
+            continue
+        frame_bytes = buffer.tobytes()
+
+        yield (b'--frame\r\n'
+               b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
+
+@app.get("/ai-video-stream")
+async def video_feed():
+    """提供 AI 處理後的影像串流"""
+    return StreamingResponse(generate_ai_stream(), 
+                             media_type='multipart/x-mixed-replace; boundary=frame')
+
+@app.get("/demo", response_class=HTMLResponse)
+async def hello_world():
+    return """
+    <body style="background: white;">
+        <div style="margin: 0px auto;">
+            <img src="/ai-video-stream" />
+        </div>
+    </body>
     """
-    提供 SSE 端點，讓前端可以即時追蹤 Celery 任務的進度。
-    """
-    # StreamingResponse 會保持連線，並持續調用 progress_generator 來發送資料
-    return StreamingResponse(progress_generator(task_id), media_type="text/event-stream")
-
-
-@app.get("/")
-async def root():
-    """用於測試服務是否仍在回應"""
-    return {"message": "Hello World"}
