@@ -1,6 +1,7 @@
 # 步驟 1: 選擇包含 CUDA 和 Python 的基礎映像
 # 我們選擇 CUDA 12.4.1 的開發版，它通常已包含 Python
-FROM nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04
+# FROM nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04
+FROM nvidia/cuda:12.6.3-cudnn-devel-ubuntu22.04
 
 # 步驟 2: 設定環境變數，避免互動式提示
 ENV TZ=Asia/Taipei
@@ -26,4 +27,4 @@ COPY . .
 EXPOSE 8000
 
 # 步驟 8: 執行 FastAPI 服務
-CMD ["fastapi", "run", "app/main.py", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+CMD ["fastapi", "run", "main.py", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
