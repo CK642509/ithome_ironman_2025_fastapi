@@ -1,0 +1,9 @@
+fastapi[standard]
+
+# For CUDA 12.1
+# 這會安裝 PyTorch 的 CUDA 版本，而不是 CPU 版本
+--index-url https://download.pytorch.org/whl/cu121
+--extra-index-url https://pypi.org/simple/
+torch
+torchvision
+torchaudio

@@ -1,0 +1,8 @@
+# Caddyfile
+# 設定 Caddy 監聽的網域或 IP。這裡使用 :80 代表所有來自 80 port 的流量。
+# 你也可以用 localhost, example.com 等。
+:80 {
+    # 將流量反向代理到 fastapi_app 服務的 8000 port
+    # 'fastapi_app' 是 docker-compose.yaml 中定義的服務名稱
+    reverse_proxy fastapi_app:8000
+}
